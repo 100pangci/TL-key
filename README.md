@@ -1,8 +1,16 @@
 # TL-key
 
+<a name="project-top"></a>
+
+<p align="center"><img src=".github/readme-banner.svg" width="100%" alt="Android / Bluetooth — A key in your pocket"></p>
+
+<p align="center"><a href="#guide-1">功能</a> &nbsp; · &nbsp; <a href="#guide-6">文档</a> &nbsp; · &nbsp; <a href="#guide-2">安全边界与授权说明</a></p>
+
 一个自用的、原生 Kotlin 的极简台铃电动车钥匙客户端。基于官方 Android APK 的**静态协议分析**重新实现，不包含官方代码、图片或商业资源，也不修改或重打包官方 APK。
 
 > 非官方项目，与台铃及其关联公司不存在官方合作、认可、授权或从属关系。仅用于操作**你自己账户下或经合法授权使用的车辆**。
+
+<a name="guide-1"></a>
 
 ## 功能
 
@@ -14,6 +22,8 @@
 - 离线优先：已缓存的车辆凭据可离线切换与控车；仅登录、车辆列表、云控和 OTA 等云侧功能需要网络。
 
 添加方式：主页开锁、上锁、上电、断电、寻车按钮，以及更多页座桶和云控页八个动作均可长按当前车辆的动作按钮固定快捷方式。更多页“添加桌面快捷方式”入口可选择任意本机缓存车辆和蓝牙 / 云控动作。系统可能要求确认固定请求；云控快捷方式需要可用的车辆云控参数。
+
+<a name="guide-2"></a>
 
 ## 安全边界与授权说明
 
@@ -134,6 +144,8 @@ local/                  本地运行数据与私有协议文档（gitignored）
 .github/workflows/      CI / Release
 ```
 
+<a name="guide-6"></a>
+
 ## 文档
 
 详细协议分析文档仅保留在本地私有目录（`docs/`、`IMPLEMENTATION_PLAN.md`），已加入 `.gitignore`，不随公开仓库分发。公开仓库仅保留本 README 中的功能、构建、安全边界与许可说明。
@@ -158,3 +170,7 @@ local/                  本地运行数据与私有协议文档（gitignored）
 ## 许可证
 
 本仓库由项目作者创作的源代码、构建脚本与文档按 Mozilla Public License 2.0（MPL-2.0）授权，详见 [LICENSE](LICENSE)。第三方依赖仍遵循各自许可证；台铃及其他第三方产品名称、商标不因本许可证而转让。MPL-2.0 授予对本仓库原创内容的版权、专利等许可证所涵盖的权利，不授予商标许可、车辆访问权、官方服务使用权或任何厂商授权。
+
+---
+
+<p align="center"><a href="https://github.com/100pangci">100pangci</a> &nbsp; · &nbsp; <a href="#project-top">↑ TL-key</a></p>
