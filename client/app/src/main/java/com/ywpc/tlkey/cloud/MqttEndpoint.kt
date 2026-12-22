@@ -2,6 +2,7 @@ package com.ywpc.tlkey.cloud
 
 import com.ywpc.tlkey.BuildConfig
 import com.ywpc.tlkey.vehicle.Vehicle
+import org.json.JSONObject
 
 /**
  * 官方 3.6.2 云控连接参数。
@@ -148,9 +149,15 @@ data class MqttStatus(
     val seq: Int? = null,
 ) {
 
-    val accOn: Boolean? get() = acc?.let { it == "1" }
-    val locked: Boolean? get() = defenceStatus?.let { it == "1" }
-    val muted: Boolean? get() = muteStatus?.let { it == 1 }
+    val accOn: Boolean? get() = binaryStatus(acc)
+    val locked: Boolean? get() = binaryStatus(defenceStatus)
+    val muted: Boolean? get() = binaryStatus(muteStatus?.toString())
+
+    private fun binaryStatus(value: String?): Boolean? = when (value) {
+        "1" -> true
+        "0" -> false
+        else -> null
+    }
 
     fun mergedWith(fresh: MqttStatus): MqttStatus = MqttStatus(
         acc = fresh.acc ?: acc,
@@ -201,20 +208,19 @@ object MqttPayload {
     fun command(imei: String, command: String): String =
         """{"imei":${quote(imei)},"command":${quote(command)}}"""
 
-    /**
-     * 官方用 Gson 解析 MqttPayloadBean；字段名大小写必须保持 ACC。
-     * 这里只解析扁平 JSON 对象，避免在 JVM 单测里依赖 Android 的 org.json。
-     */
+    /** JSON null、未知枚举和缺失字段都不能作为肯定回执。 */
     fun parse(raw: String): MqttStatus? {
-        val json = parseFlatObject(raw) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        fun number(key: String) = json.opt(key)?.toString()?.toIntOrNull()
+        fun flag(key: String) = json.opt(key)?.toString()?.takeIf { it == "0" || it == "1" }
         return MqttStatus(
-            acc = json["ACC"],
-            defenceStatus = json["defenceStatus"],
-            accErrorStatus = json["accErrorStatus"]?.toIntOrNull(),
-            defenceErrorStatus = json["defenceErrorStatus"]?.toIntOrNull(),
-            muteStatus = json["muteStatus"]?.toIntOrNull(),
-            speed = json["speed"]?.toIntOrNull(),
-            seq = json["seq"]?.toIntOrNull(),
+            acc = flag("ACC"),
+            defenceStatus = flag("defenceStatus"),
+            accErrorStatus = number("accErrorStatus"),
+            defenceErrorStatus = number("defenceErrorStatus"),
+            muteStatus = flag("muteStatus")?.toInt(),
+            speed = number("speed"),
+            seq = number("seq"),
         )
     }
 
@@ -233,75 +239,4 @@ object MqttPayload {
         append('"')
     }
 
-    private fun parseFlatObject(raw: String): Map<String, String>? {
-        val text = raw.trim()
-        if (text.length < 2 || !text.startsWith("{") || !text.endsWith("}")) return null
-        var index = 1
-        val result = LinkedHashMap<String, String>()
-
-        fun skipWhitespace() {
-            while (index < text.length && text[index].isWhitespace()) index++
-        }
-
-        fun parseString(): String? {
-            if (index >= text.length || text[index] != '"') return null
-            index++
-            val sb = StringBuilder()
-            while (index < text.length) {
-                val c = text[index++]
-                when (c) {
-                    '"' -> return sb.toString()
-                    '\\' -> {
-                        if (index >= text.length) return null
-                        when (val escaped = text[index++]) {
-                            '"', '\\', '/' -> sb.append(escaped)
-                            'b' -> sb.append('\b')
-                            'f' -> sb.append('\u000C')
-                            'n' -> sb.append('\n')
-                            'r' -> sb.append('\r')
-                            't' -> sb.append('\t')
-                            'u' -> {
-                                if (index + 4 > text.length) return null
-                                val code = text.substring(index, index + 4).toIntOrNull(16)
-                                    ?: return null
-                                index += 4
-                                sb.append(code.toChar())
-                            }
-                            else -> return null
-                        }
-                    }
-                    else -> sb.append(c)
-                }
-            }
-            return null
-        }
-
-        skipWhitespace()
-        if (index < text.length && text[index] == '}') return result
-
-        while (index < text.length) {
-            skipWhitespace()
-            val key = parseString() ?: return null
-            skipWhitespace()
-            if (index >= text.length || text[index] != ':') return null
-            index++
-            skipWhitespace()
-            val value = if (index < text.length && text[index] == '"') {
-                parseString() ?: return null
-            } else {
-                val start = index
-                while (index < text.length && text[index] != ',' && text[index] != '}') index++
-                text.substring(start, index).trim()
-            }
-            result[key] = value
-            skipWhitespace()
-            if (index >= text.length) return null
-            when (text[index]) {
-                ',' -> index++
-                '}' -> return result
-                else -> return null
-            }
-        }
-        return null
-    }
 }

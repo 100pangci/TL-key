@@ -11,6 +11,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.color.MaterialColors
@@ -70,6 +71,7 @@ class AddVehicleActivity : AppCompatActivity() {
         binding.btnLookup.setOnClickListener { lookupVehicle() }
         binding.btnStartBind.setOnClickListener { startBind() }
         binding.btnRescan.setOnClickListener { requestBlePermissionThenScan() }
+        binding.inputCode.doAfterTextChanged { invalidateLookup() }
         binding.inputCode.setOnEditorActionListener { _, _, _ ->
             lookupVehicle()
             true
@@ -89,8 +91,27 @@ class AddVehicleActivity : AppCompatActivity() {
         setBusy(false)
     }
 
+    private fun invalidateLookup() {
+        carInfo = null
+        bindSupported = false
+        binding.cardVehicleInfo.isVisible = false
+        binding.btnStartBind.isEnabled = false
+        binding.tvStatus.isVisible = false
+        invalidateScan()
+    }
+
+    private fun invalidateScan() {
+        pendingBleAction = null
+        bikeBind = null
+        foundDevices.clear()
+        binding.deviceList.removeAllViews()
+        binding.cardScan.isVisible = false
+        binding.btnRescan.isEnabled = false
+    }
+
     private fun lookupVehicle() {
         if (busy) return
+        invalidateLookup()
         val code = binding.inputCode.text?.toString()?.trim().orEmpty()
         if (code.isBlank()) {
             binding.inputLayoutCode.error = getString(R.string.vehicle_code_hint)
@@ -102,6 +123,7 @@ class AddVehicleActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val info = app.bindRepository.lookup(code)
+                if (binding.inputCode.text?.toString()?.trim() != code) return@launch
                 carInfo = info
                 bindSupported = !info.needsBleBind || supportsBleBind(info.modelType)
                 renderCarInfo(info)
@@ -150,6 +172,7 @@ class AddVehicleActivity : AppCompatActivity() {
             showStatus(getString(R.string.bind_unsupported), isError = true)
             return
         }
+        invalidateScan()
         setBusy(true)
         showStatus(getString(R.string.bind_server_running), isError = false)
         lifecycleScope.launch {
@@ -328,7 +351,7 @@ class AddVehicleActivity : AppCompatActivity() {
         binding.inputCode.isEnabled = !value
         binding.btnLookup.isEnabled = !value
         binding.btnStartBind.isEnabled = !value && carInfo != null && bindSupported
-        binding.btnRescan.isEnabled = !value
+        binding.btnRescan.isEnabled = !value && bikeBind != null
         binding.btnBack.isEnabled = !value
     }
 

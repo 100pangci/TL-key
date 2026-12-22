@@ -21,11 +21,12 @@ import com.ywpc.tlkey.App
 import com.ywpc.tlkey.R
 import com.ywpc.tlkey.control.ControlResult
 import com.ywpc.tlkey.control.LinkState
-import com.ywpc.tlkey.control.isSuccess
+import com.ywpc.tlkey.control.wasSent
 import com.ywpc.tlkey.control.userMessage
 import com.ywpc.tlkey.databinding.ActivityMainBinding
 import com.ywpc.tlkey.protocol.ControlAction
 import com.ywpc.tlkey.shortcut.VehicleShortcuts
+import com.ywpc.tlkey.storage.LastResult
 import com.ywpc.tlkey.vehicle.Vehicle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -39,16 +40,18 @@ class MainActivity : AppCompatActivity() {
     private var vehicles: List<Vehicle> = emptyList()
     private var busy = false
     private var activationJob: Job? = null
-    private var pendingAction: ControlAction? = null
+    private var pendingAction: Pair<String, ControlAction>? = null
+    private var lastResult: LastResult? = null
+    private var displayedVehicleId: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         val action = pendingAction
         pendingAction = null
-        if (action != null) {
+        if (action != null && action.first == currentVehicle()?.id) {
             if (hasConnectPermission()) {
-                perform(action)
+                perform(action.second)
             } else {
                 showEvent(getString(R.string.ble_permission_needed), isError = true)
             }
@@ -70,7 +73,6 @@ class MainActivity : AppCompatActivity() {
         setupActions()
         observeLinkState()
         renderVehicles()
-        loadLastResult()
         requestInitialPermissions()
     }
 
@@ -82,7 +84,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!busy) renderVehicles()
-        loadLastResult()
     }
 
     private fun setupPager() {
@@ -137,7 +138,13 @@ class MainActivity : AppCompatActivity() {
     private fun observeLinkState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.controller.linkState.collect(::renderLinkState)
+                launch { app.controller.linkState.collect { renderLinkState(it.forVehicle(displayedVehicleId)) } }
+                launch {
+                    app.preferences.lastResult.collect {
+                        lastResult = it
+                        renderLastResult()
+                    }
+                }
             }
         }
     }
@@ -163,6 +170,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun handlePageSelected(position: Int) {
         val vehicle = vehicles.getOrNull(position)
+        if (displayedVehicleId != vehicle?.id) binding.tvEvent.isVisible = false
+        displayedVehicleId = vehicle?.id
+        renderLinkState(app.controller.linkState.value.forVehicle(displayedVehicleId))
+        renderLastResult()
         renderDots(position)
         if (vehicle == null) {
             updateControls(null)
@@ -235,14 +246,13 @@ class MainActivity : AppCompatActivity() {
             activateVehicle(vehicle)
             return
         }
-        if (!ensureConnectPermission(action)) return
+        if (!ensureConnectPermission(vehicle.id, action)) return
 
         setBusy(true)
         lifecycleScope.launch {
-            val result = app.controller.control(action)
+            val result = app.controller.control(action, vehicle.id)
             setBusy(false)
-            showResult(result)
-            loadLastResult()
+            if (displayedVehicleId == vehicle.id) showResult(result)
         }
     }
 
@@ -255,7 +265,6 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(R.string.vehicle_remove_confirm) { _, _ ->
                 activationJob?.cancel()
                 app.loginManager.removeLocal(vehicle.id)
-                app.controller.closeSession()
                 renderVehicles(preferredId = app.controller.activeVehicleId())
                 showEvent(getString(R.string.vehicle_removed), isError = false)
             }
@@ -305,8 +314,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showResult(result: ControlResult) {
         val text = "${result.userMessage()} · ${result.trace.totalMs}ms"
-        showEvent(text, isError = !result.isSuccess)
-        if (result.isSuccess) {
+        showEvent(text, isError = !result.wasSent)
+        if (result.wasSent) {
             Toast.makeText(this, result.userMessage(), Toast.LENGTH_SHORT).show()
         }
     }
@@ -342,12 +351,10 @@ class MainActivity : AppCompatActivity() {
         binding.vehiclePager.isUserInputEnabled = !busy
     }
 
-    private fun loadLastResult() {
-        lifecycleScope.launch {
-            val last = app.preferences.lastResult() ?: return@launch
-            binding.tvLastAction.text = last.first
-            binding.tvLastTrace.text = last.second
-        }
+    private fun renderLastResult() {
+        val last = lastResult?.forVehicle(displayedVehicleId)
+        binding.tvLastAction.text = last?.action ?: getString(R.string.last_none)
+        binding.tvLastTrace.text = last?.summary.orEmpty()
     }
 
     private fun requestInitialPermissions() {
@@ -355,9 +362,9 @@ class MainActivity : AppCompatActivity() {
         if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
     }
 
-    private fun ensureConnectPermission(action: ControlAction): Boolean {
+    private fun ensureConnectPermission(vehicleId: String, action: ControlAction): Boolean {
         if (hasConnectPermission()) return true
-        pendingAction = action
+        pendingAction = vehicleId to action
         val missing = missingPermissions()
         if (missing.isEmpty()) {
             pendingAction = null

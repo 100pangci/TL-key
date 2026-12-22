@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import com.ywpc.tlkey.vehicle.VehicleStorage
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -15,7 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
  * 敏感数据：服务器 Token、uid、车辆缓存（含 BLE 密码）。
  * 使用 Android Keystore 的 AES-GCM 加密后保存到私有 SharedPreferences。
  */
-class SecureStorage(context: Context) {
+class SecureStorage(context: Context) : VehicleStorage {
 
     private val sp = context.applicationContext
         .getSharedPreferences("secure_storage", Context.MODE_PRIVATE)
@@ -33,16 +34,16 @@ class SecureStorage(context: Context) {
         set(value) = putString(KEY_UID, value)
 
     /** 旧版单车缓存，仅用于迁移。 */
-    var vehicleJson: String?
+    override var vehicleJson: String?
         get() = getString(KEY_VEHICLE)
         set(value) = putString(KEY_VEHICLE, value)
 
     /** 多车缓存：JSON 数组，每项是一个完整 Vehicle（含 BLE 密码）。 */
-    var vehiclesJson: String?
+    override var vehiclesJson: String?
         get() = getString(KEY_VEHICLES)
         set(value) = putString(KEY_VEHICLES, value)
 
-    var activeVehicleId: String?
+    override var activeVehicleId: String?
         get() = getString(KEY_ACTIVE_VEHICLE)
         set(value) = putString(KEY_ACTIVE_VEHICLE, value)
 

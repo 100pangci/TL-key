@@ -1,6 +1,7 @@
 package com.ywpc.tlkey.vehicle
 
 import com.ywpc.tlkey.net.ApiException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -11,9 +12,11 @@ import kotlinx.coroutines.delay
  * 2. 没有完整数据 → 调 `changeUsingCar` 再 `carStatus` 拉取并缓存。
  */
 class VehicleRepository(
-    private val api: VehicleApi,
+    private val api: VehicleSource,
     private val store: VehicleStore,
+    private val onRemoved: (Set<String>?) -> Unit = {},
 ) {
+    private var revision = 0L
 
     fun cachedAll(): List<Vehicle> = store.loadAll()
 
@@ -23,31 +26,26 @@ class VehicleRepository(
 
     fun find(id: String): Vehicle? = store.find(id)
 
-    /** 登录/刷新后强制使用服务器当前车辆，并缓存完整 BLE 信息。 */
-    suspend fun fetchCurrent(token: String): Vehicle {
-        val vehicle = api.carStatus(token)
-        store.upsert(vehicle, makeActive = true)
-        return vehicle
-    }
-
-    /** 只拉车辆列表，不改变当前选择。 */
-    suspend fun list(token: String): List<Vehicle> {
-        val items = api.userCarList(token)
-        return store.mergeList(items)
-    }
-
     /**
      * 刷新列表 + 当前车辆详情。`carStatus` 失败（例如账号下暂时没有车）不影响列表结果。
      */
     suspend fun refresh(token: String): List<Vehicle> {
+        val request = ++revision
         val items = api.userCarList(token)
-        val merged = store.mergeList(items)
-        val current = runCatching { api.carStatus(token) }.getOrNull()
-        if (current != null) {
-            val hasActive = store.activeId() != null
-            store.upsert(current, makeActive = !hasActive || current.isUsing)
+        if (request != revision) return store.loadAll()
+        val removed = store.loadAll().mapTo(mutableSetOf()) { it.id } - items.map { it.id }.toSet()
+        store.mergeList(items)
+        if (removed.isNotEmpty()) onRemoved(removed)
+        if (items.isEmpty()) return emptyList()
+        val current = try {
+            api.carStatus(token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
-        return store.loadAll().ifEmpty { merged }
+        if (request == revision && current != null) store.updateDetails(current)
+        return store.loadAll()
     }
 
     /**
@@ -62,14 +60,17 @@ class VehicleRepository(
             return local
         }
 
+        val selectedBeforeRequest = store.activeId()
         api.changeUsingCar(token, carId)
         // changeUsingCar 与 carStatus 之间可能有短暂延迟，重试一次。
         repeat(2) { attempt ->
             if (attempt > 0) delay(500)
             val full = api.carStatus(token)
             if (full.id == carId) {
-                store.upsert(full, makeActive = true)
-                return full
+                val updated = store.updateDetails(full) ?: throw ApiException("车辆已被移除")
+                if (store.activeId() != selectedBeforeRequest) throw ApiException("当前车辆已变化，请重试")
+                store.select(carId)
+                return updated
             }
         }
         throw ApiException("切换车辆失败：服务器未返回目标车辆")
@@ -84,8 +85,7 @@ class VehicleRepository(
             if (attempt > 0) delay(500)
             val full = api.carStatus(token)
             if (full.id == carId) {
-                store.upsert(full, makeActive = true)
-                return full
+                return store.updateDetails(full) ?: throw ApiException("车辆已被移除")
             }
         }
         throw ApiException("服务器未返回刚绑定的车辆")
@@ -94,10 +94,19 @@ class VehicleRepository(
     /** 纯本地切换，不联网。 */
     fun select(carId: String): Vehicle? = store.select(carId)
 
-    fun save(vehicle: Vehicle, makeActive: Boolean = false): Vehicle? =
-        store.upsert(vehicle, makeActive)
+    fun save(vehicle: Vehicle, makeActive: Boolean = false): Vehicle? {
+        revision++
+        return store.upsert(vehicle, makeActive)
+    }
 
-    fun removeLocal(carId: String): List<Vehicle> = store.remove(carId)
+    fun removeLocal(carId: String): List<Vehicle> {
+        revision++
+        return store.remove(carId).also { onRemoved(setOf(carId)) }
+    }
 
-    fun clear() = store.clear()
+    fun clear() {
+        revision++
+        store.clear()
+        onRemoved(null)
+    }
 }

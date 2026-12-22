@@ -25,6 +25,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
+internal fun writeTypeFor(properties: Int): Int = when {
+    properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 ->
+        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+    properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0 ->
+        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+    else -> throw BleException.ServiceNotFound("蓝牙特征不支持写入")
+}
+
 /**
  * 原生 BluetoothGatt 的协程封装。
  * 回调只负责完成 Deferred 或向 Flow 发事件，业务流程由 BleSession 负责。
@@ -157,6 +165,7 @@ class GattClient(
         timeoutMs: Long = 3_000,
     ) = writeMutex.withLock {
         val g = gatt ?: throw BleException.Disconnected()
+        val writeType = writeTypeFor(characteristic.properties)
         val deferred = CompletableDeferred<Unit>()
         writeDeferred = deferred
         pendingWriteCharacteristic = characteristic
@@ -165,20 +174,11 @@ class GattClient(
                 g.writeCharacteristic(
                     characteristic,
                     data,
-                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                    writeType,
                 ) == BluetoothStatusCodes.SUCCESS
             } else {
-                // Android < 33 的默认 writeType 取决于特征属性；显式按属性选择，
-                // 避免 feb5 只声明 WRITE 时被当成 no-response 导致回调异常。
                 @Suppress("DEPRECATION")
-                characteristic.writeType =
-                    if (characteristic.properties and
-                        BluetoothGattCharacteristic.PROPERTY_WRITE != 0
-                    ) {
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    } else {
-                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    }
+                characteristic.writeType = writeType
                 @Suppress("DEPRECATION")
                 characteristic.value = data
                 @Suppress("DEPRECATION")

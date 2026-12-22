@@ -17,6 +17,7 @@ import com.ywpc.tlkey.BuildConfig
 import com.ywpc.tlkey.R
 import com.ywpc.tlkey.databinding.ActivityDiagnosticsBinding
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 class DiagnosticsActivity : AppCompatActivity() {
 
@@ -44,11 +45,11 @@ class DiagnosticsActivity : AppCompatActivity() {
         binding.tvDevice.text = deviceInfo()
         binding.tvStatus.text = statusInfo()
         lifecycleScope.launch {
-            val last = app.preferences.lastResult()
+            val last = app.preferences.lastResult.first()?.forVehicle(app.controller.activeVehicleId())
             binding.tvLast.text = if (last == null) {
                 getString(R.string.diag_none)
             } else {
-                "${last.first}\n${last.second}"
+                "${last.action}\n${last.summary}"
             }
         }
     }
@@ -75,7 +76,7 @@ class DiagnosticsActivity : AppCompatActivity() {
     }
 
     private fun statusInfo(): String = buildString {
-        appendLine("连接状态: ${app.controller.linkState.value}")
+        appendLine("连接状态: ${app.controller.linkState.value.forVehicle(app.controller.activeVehicleId())}")
         appendLine("蓝牙: ${bluetoothState()}")
         appendLine("CONNECT: ${permissionState(Manifest.permission.BLUETOOTH_CONNECT)}")
         appendLine("SCAN: ${permissionState(Manifest.permission.BLUETOOTH_SCAN)}")

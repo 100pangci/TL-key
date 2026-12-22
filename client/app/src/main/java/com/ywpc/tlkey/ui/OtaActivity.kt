@@ -6,7 +6,9 @@ import android.view.LayoutInflater
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.ywpc.tlkey.App
@@ -18,8 +20,9 @@ import com.ywpc.tlkey.vehicle.OtaUpdate
 import com.ywpc.tlkey.vehicle.Vehicle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,7 +39,7 @@ class OtaActivity : AppCompatActivity() {
     private lateinit var binding: ActivityOtaBinding
     private lateinit var app: App
     private var busy = false
-    private var progressJob: Job? = null
+    private val progressRefresh = MutableStateFlow(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,18 +66,17 @@ class OtaActivity : AppCompatActivity() {
             showUpdates(emptyList(), getString(R.string.ota_vehicle_required))
             return
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                progressRefresh.collectLatest {
+                    while (isActive) {
+                        fetchProgressNow()
+                        delay(PROGRESS_INTERVAL_MS)
+                    }
+                }
+            }
+        }
         checkVersions()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (::app.isInitialized && vehicle() != null) startProgressPolling()
-    }
-
-    override fun onStop() {
-        progressJob?.cancel()
-        progressJob = null
-        super.onStop()
     }
 
     private fun vehicle(): Vehicle? = app.controller.cachedVehicle()
@@ -118,7 +120,6 @@ class OtaActivity : AppCompatActivity() {
                         isError = false,
                     )
                 }
-                startProgressPolling()
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Throwable) {
@@ -214,7 +215,7 @@ class OtaActivity : AppCompatActivity() {
                     app.otaApi.trigger(token, update.id, imeiGps)
                 }
                 showResult(getString(R.string.ota_triggered), isError = false)
-                startProgressPolling()
+                progressRefresh.value++
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Throwable) {
@@ -225,16 +226,6 @@ class OtaActivity : AppCompatActivity() {
             } finally {
                 busy = false
                 updateButtons()
-            }
-        }
-    }
-
-    private fun startProgressPolling() {
-        progressJob?.cancel()
-        progressJob = lifecycleScope.launch {
-            while (isActive) {
-                fetchProgressNow()
-                delay(PROGRESS_INTERVAL_MS)
             }
         }
     }

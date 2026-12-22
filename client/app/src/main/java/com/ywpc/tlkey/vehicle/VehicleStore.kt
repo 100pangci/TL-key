@@ -1,6 +1,10 @@
 package com.ywpc.tlkey.vehicle
 
-import com.ywpc.tlkey.storage.SecureStorage
+interface VehicleStorage {
+    var vehicleJson: String?
+    var vehiclesJson: String?
+    var activeVehicleId: String?
+}
 
 /**
  * 多车本地缓存。
@@ -9,7 +13,7 @@ import com.ywpc.tlkey.storage.SecureStorage
  * - `activeVehicleId`：当前控制车辆。
  * 旧版单车缓存会在首次读取时自动迁移。
  */
-class VehicleStore(private val secure: SecureStorage) {
+class VehicleStore(private val secure: VehicleStorage) {
 
     private val lock = Any()
 
@@ -52,12 +56,10 @@ class VehicleStore(private val secure: SecureStorage) {
 
     /**
      * 用服务器列表刷新本地车辆，同时保留每辆车已缓存的 BLE 凭据。
-     * 列表为空时不动缓存，避免接口异常把可用车辆清空。
+     * 仅接收已校验的完整列表，空数组表示车辆已全部移除。
      */
     fun mergeList(items: List<Vehicle>): List<Vehicle> = synchronized(lock) {
         migrateLocked()
-        if (items.isEmpty()) return@synchronized readLocked()
-
         val current = readLocked().associateBy { it.id }
         val merged = items.map { item -> current[item.id]?.mergedWith(item) ?: item }
         val active = secure.activeVehicleId
@@ -68,10 +70,16 @@ class VehicleStore(private val secure: SecureStorage) {
         merged
     }
 
-    fun upsert(vehicle: Vehicle, makeActive: Boolean = false): Vehicle? = synchronized(lock) {
+    /** 详情只能补全仍在列表中的车辆，不能恢复已删除车辆或改变本机选择。 */
+    fun updateDetails(vehicle: Vehicle): Vehicle? = save(vehicle, makeActive = false, allowInsert = false)
+
+    fun upsert(vehicle: Vehicle, makeActive: Boolean = false): Vehicle? = save(vehicle, makeActive, allowInsert = true)
+
+    private fun save(vehicle: Vehicle, makeActive: Boolean, allowInsert: Boolean): Vehicle? = synchronized(lock) {
         migrateLocked()
         val all = readLocked().toMutableList()
         val index = all.indexOfFirst { it.id == vehicle.id }
+        if (index < 0 && !allowInsert) return@synchronized null
         // 与已有记录合并：carStatus 有时不返回 btmac，若直接覆盖会丢掉刚扫描到的
         // Android 连接地址；userCarList 则本来就不带密码。
         val stored = if (index >= 0) all[index].mergedWith(vehicle) else vehicle

@@ -15,7 +15,7 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.ywpc.tlkey.App
 import com.ywpc.tlkey.R
-import com.ywpc.tlkey.control.isSuccess
+import com.ywpc.tlkey.control.wasSent
 import com.ywpc.tlkey.control.displayName
 import com.ywpc.tlkey.control.userMessage
 import com.ywpc.tlkey.cloud.CloudCommand
@@ -37,14 +37,14 @@ class MoreActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMoreBinding
     private lateinit var app: App
     private var busy = false
-    private var pendingSeat = false
+    private var pendingSeatVehicle: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        val runSeat = pendingSeat
-        pendingSeat = false
-        if (!runSeat) return@registerForActivityResult
+        val id = pendingSeatVehicle ?: return@registerForActivityResult
+        pendingSeatVehicle = null
+        if (app.controller.activeVehicleId() != id) return@registerForActivityResult
         if (hasConnectPermission()) {
             performSeat()
         } else {
@@ -141,7 +141,7 @@ class MoreActivity : AppCompatActivity() {
         val result = VehicleShortcuts.pin(this, vehicle, channel, action)
         val message = VehicleShortcuts.pinMessage(result)
         showStatus(message, isError = result != VehicleShortcuts.PinResult.Requested &&
-            result != VehicleShortcuts.PinResult.AlreadyPinned)
+            result != VehicleShortcuts.PinResult.AlreadyPinned && result != VehicleShortcuts.PinResult.Updated)
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
@@ -156,15 +156,15 @@ class MoreActivity : AppCompatActivity() {
             showStatus(getString(R.string.more_vehicle_required), isError = true)
             return
         }
-        if (!ensureConnectPermission()) return
+        if (!ensureConnectPermission(vehicle.id)) return
 
         setBusy(true)
         showStatus(getString(R.string.seat), isError = false)
         lifecycleScope.launch {
             try {
-                val result = app.controller.control(ControlAction.SEAT)
+                val result = app.controller.control(ControlAction.SEAT, vehicle.id)
                 val message = "${result.userMessage()} · ${result.trace.totalMs}ms"
-                showStatus(message, isError = !result.isSuccess)
+                showStatus(message, isError = !result.wasSent)
                 Toast.makeText(this@MoreActivity, result.userMessage(), Toast.LENGTH_SHORT).show()
             } finally {
                 setBusy(false)
@@ -197,7 +197,6 @@ class MoreActivity : AppCompatActivity() {
             .setMessage(R.string.logout_confirm_message)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.confirm) { _, _ ->
-                app.controller.onLogout()
                 app.loginManager.logout()
                 openLogin()
             }
@@ -232,14 +231,14 @@ class MoreActivity : AppCompatActivity() {
         )
     }
 
-    private fun ensureConnectPermission(): Boolean {
+    private fun ensureConnectPermission(vehicleId: String): Boolean {
         if (hasConnectPermission()) return true
         val missing = missingPermissions()
         if (missing.isEmpty()) {
             showStatus(getString(R.string.ble_permission_needed), isError = true)
             return false
         }
-        pendingSeat = true
+        pendingSeatVehicle = vehicleId
         permissionLauncher.launch(missing.toTypedArray())
         return false
     }

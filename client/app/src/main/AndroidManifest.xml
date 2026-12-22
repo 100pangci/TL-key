@@ -64,7 +64,7 @@
         <activity
             android:name=".shortcut.VehicleShortcutActivity"
             android:excludeFromRecents="true"
-            android:exported="true"
+            android:exported="false"
             android:noHistory="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.TLKey.Transparent" />

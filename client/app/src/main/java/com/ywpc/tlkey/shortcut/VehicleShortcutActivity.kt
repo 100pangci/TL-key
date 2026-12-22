@@ -1,6 +1,7 @@
 package com.ywpc.tlkey.shortcut
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -9,7 +10,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.ywpc.tlkey.App
+import com.ywpc.tlkey.R
 import com.ywpc.tlkey.cloud.CloudCommand
 import com.ywpc.tlkey.cloud.MqttCloudClient
 import com.ywpc.tlkey.cloud.MqttEndpointResult
@@ -17,14 +20,11 @@ import com.ywpc.tlkey.cloud.MqttEndpoints
 import com.ywpc.tlkey.control.userMessage
 import com.ywpc.tlkey.protocol.ControlAction
 import com.ywpc.tlkey.ui.MainActivity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 桌面快捷方式入口：不进入主界面，直接执行固定车辆的动作。
- * 新快捷方式通过能力令牌解析目标；旧版静态 Unlock / Lock 快捷方式继续控制当前车辆。
+ * 固定图标验证令牌。旧静态图标不携带令牌，必须确认车辆和动作。
  */
 class VehicleShortcutActivity : AppCompatActivity() {
 
@@ -35,6 +35,10 @@ class VehicleShortcutActivity : AppCompatActivity() {
         app = application as App
         if (savedInstanceState != null) {
             finish()
+            return
+        }
+        if (getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            showMessage("请先解锁手机")
             return
         }
         if (!app.loginManager.hasSession()) {
@@ -79,7 +83,7 @@ class VehicleShortcutActivity : AppCompatActivity() {
             return
         }
 
-        // 旧版静态快捷方式保持原行为：控制当前选中的车辆。
+        // 旧版静态图标没有车辆令牌，确认时仍须核对用户看到的车辆。
         val action = when (intent?.action) {
             ACTION_UNLOCK -> ControlAction.UNLOCK
             ACTION_LOCK -> ControlAction.LOCK
@@ -94,7 +98,25 @@ class VehicleShortcutActivity : AppCompatActivity() {
             openMain()
             return
         }
-        lifecycleScope.launch { showMessage(app.controller.control(action).userMessage()) }
+        val vehicle = app.controller.cachedVehicle() ?: return openMain()
+        val label = vehicle.name.ifBlank { vehicle.carType }.ifBlank { getString(R.string.car_unknown) }
+        val verb = VehicleShortcuts.actionLabel(VehicleShortcuts.Channel.BLE, action.name)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("确认$verb？")
+            .setMessage("车辆：$label")
+            .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .setPositiveButton(verb) { _, _ ->
+                if (getSystemService(KeyguardManager::class.java).isDeviceLocked ||
+                    !app.loginManager.hasSession() || !hasConnectPermission() ||
+                    app.controller.activeVehicleId() != vehicle.id
+                ) {
+                    showMessage("车辆或授权状态已变化，请重试")
+                } else {
+                    lifecycleScope.launch { showMessage(app.controller.control(action, vehicle.id).userMessage()) }
+                }
+            }
+            .show()
     }
 
     private fun executeCloud(vehicleId: String, command: CloudCommand) {
@@ -113,10 +135,20 @@ class VehicleShortcutActivity : AppCompatActivity() {
         val client = MqttCloudClient()
         lifecycleScope.launch {
             val result = try {
-                withContext(Dispatchers.IO) { client.connect(endpointResult.endpoint) }
-                client.send(command)
+                if (!client.connect(vehicleId, endpointResult.endpoint)) {
+                    showMessage("连接车辆云端失败")
+                    return@launch
+                }
+                if (getSystemService(KeyguardManager::class.java).isDeviceLocked ||
+                    VehicleShortcuts.resolve(this@VehicleShortcutActivity, intent)?.vehicleId != vehicleId ||
+                    app.vehicleRepository.find(vehicleId) != vehicle
+                ) {
+                    showMessage("车辆或授权状态已变化，请重试")
+                    return@launch
+                }
+                client.send(vehicleId, command)
             } finally {
-                withContext(NonCancellable + Dispatchers.IO) { client.disconnect() }
+                client.disconnect()
             }
             showMessage(result.message)
         }

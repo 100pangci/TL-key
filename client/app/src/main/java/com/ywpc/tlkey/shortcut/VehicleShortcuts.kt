@@ -38,10 +38,17 @@ object VehicleShortcuts {
         if (!isValidAction(channel, action)) return PinResult.Invalid
 
         val app = context.applicationContext as App
+        if (!app.loginManager.hasSession() || vehicle.id.isBlank() || app.vehicleRepository.find(vehicle.id) == null) {
+            return PinResult.Invalid
+        }
         val target = Target(vehicle.id, channel, action)
         // 同一辆车的同一动作重复固定时复用旧令牌，避免已有桌面图标失效、映射无限增长。
-        val capability = loadCapabilities(app).entries.firstOrNull { it.value == target }?.key
-            ?: newCapability().also { saveCapability(app, it, target) }
+        val entries = loadCapabilities(app)
+        val previous = entries.entries.firstOrNull { it.value == target }?.key
+        val capability = previous ?: newCapability().also {
+            saveCapabilities(app, entries + (it to target))
+            if (loadCapabilities(app)[it] != target) return PinResult.Rejected
+        }
 
         val actionLabel = actionLabel(channel, action)
         val vehicleLabel = vehicle.name.ifBlank { vehicle.carType }.ifBlank {
@@ -53,19 +60,35 @@ object VehicleShortcuts {
             putExtra(EXTRA_CAPABILITY, capability)
         }
         val shortcutId = stableId(vehicle.id, channel, action)
-        if (manager.pinnedShortcuts.any { it.id == shortcutId }) return PinResult.AlreadyPinned
         val info = ShortcutInfo.Builder(context, shortcutId)
             .setShortLabel(label.take(25))
             .setLongLabel(label)
             .setIcon(android.graphics.drawable.Icon.createWithResource(context, iconFor(action)))
             .setIntent(intent)
             .build()
-        return if (manager.requestPinShortcut(info, null)) PinResult.Requested else PinResult.Rejected
+        return try {
+            val pinned = manager.pinnedShortcuts.firstOrNull { it.id == shortcutId }
+            when {
+                pinned == null -> if (manager.requestPinShortcut(info, null)) PinResult.Requested else PinResult.Rejected
+                pinned.isImmutable -> PinResult.Rejected
+                pinned.isEnabled && previous != null && pinned.longLabel == label &&
+                    pinned.intent?.getStringExtra(EXTRA_CAPABILITY) == capability -> PinResult.AlreadyPinned
+                else -> {
+                    // 同一 ID 在退出后仍被桌面保留。必须替换旧 Intent，不能只重建本机映射。
+                    if (!manager.updateShortcuts(listOf(info))) return PinResult.Rejected
+                    if (!pinned.isEnabled) manager.enableShortcuts(listOf(shortcutId))
+                    PinResult.Updated
+                }
+            }
+        } catch (_: RuntimeException) {
+            PinResult.Rejected
+        }
     }
 
     fun pinMessage(result: PinResult): String = when (result) {
         PinResult.Requested -> "已提交创建桌面快捷方式请求，请在系统提示中确认"
         PinResult.AlreadyPinned -> "该快捷方式已在桌面"
+        PinResult.Updated -> "已更新桌面快捷方式"
         PinResult.Unsupported -> "当前启动器不支持添加桌面快捷方式"
         PinResult.Rejected -> "系统未能添加快捷方式，请重试"
         PinResult.Invalid -> "快捷方式动作无效"
@@ -123,8 +146,18 @@ object VehicleShortcuts {
         .also(SecureRandom()::nextBytes)
         .let { Base64.encodeToString(it, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) }
 
-    private fun saveCapability(app: App, key: String, target: Target) {
-        val entries = loadCapabilities(app) + (key to target)
+    /** 先撤销令牌，桌面即使拒绝禁用图标也不能继续使用旧授权。 */
+    fun revoke(app: App, vehicleIds: Set<String>? = null) {
+        val entries = loadCapabilities(app)
+        val revoked = entries.filterValues { vehicleIds == null || it.vehicleId in vehicleIds }
+        if (vehicleIds == null) app.secureStorage.shortcutCapabilities = null
+        else if (revoked.isNotEmpty()) saveCapabilities(app, entries - revoked.keys)
+        if (revoked.isEmpty()) return
+        val ids = revoked.values.map { stableId(it.vehicleId, it.channel, it.action) }
+        runCatching { app.getSystemService<ShortcutManager>()?.disableShortcuts(ids, "快捷方式已失效，请重新添加") }
+    }
+
+    private fun saveCapabilities(app: App, entries: Map<String, Target>) {
         app.secureStorage.shortcutCapabilities = JSONArray().apply {
             entries.forEach { (token, value) ->
                 put(
@@ -167,6 +200,7 @@ object VehicleShortcuts {
     sealed interface PinResult {
         data object Requested : PinResult
         data object AlreadyPinned : PinResult
+        data object Updated : PinResult
         data object Unsupported : PinResult
         data object Rejected : PinResult
         data object Invalid : PinResult

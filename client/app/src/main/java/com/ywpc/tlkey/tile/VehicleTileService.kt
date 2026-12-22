@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.ywpc.tlkey.App
 import com.ywpc.tlkey.R
 import com.ywpc.tlkey.control.userMessage
+import com.ywpc.tlkey.protocol.ControlAction
 import com.ywpc.tlkey.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,13 +39,25 @@ class VehicleTileService : TileService() {
 
     override fun onClick() {
         val app = applicationContext as App
-        if (!app.loginManager.hasSession() || !hasConnectPermission()) {
+        val vehicleId = app.controller.activeVehicleId()
+        if (vehicleId == null || !app.loginManager.hasSession() || !hasConnectPermission()) {
             openApp()
             return
         }
+        if (isLocked) {
+            unlockAndRun { unlockVehicle(app, vehicleId) }
+        } else {
+            unlockVehicle(app, vehicleId)
+        }
+    }
+
+    private fun unlockVehicle(app: App, vehicleId: String) {
+        if (isLocked || !app.loginManager.hasSession() || !hasConnectPermission() ||
+            app.controller.activeVehicleId() != vehicleId
+        ) return
         updateTile("正在开锁…")
         app.appScope.launch {
-            val result = app.controller.unlock()
+            val result = app.controller.control(ControlAction.UNLOCK, vehicleId)
             withContext(Dispatchers.Main) {
                 updateTile(result.userMessage())
                 Toast.makeText(

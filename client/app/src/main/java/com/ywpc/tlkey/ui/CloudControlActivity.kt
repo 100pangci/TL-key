@@ -24,7 +24,7 @@ import com.ywpc.tlkey.databinding.ActivityCloudBinding
 import com.ywpc.tlkey.vehicle.Vehicle
 import com.ywpc.tlkey.shortcut.VehicleShortcuts
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -40,7 +40,8 @@ class CloudControlActivity : AppCompatActivity() {
     private lateinit var app: App
     private lateinit var client: MqttCloudClient
     private var busy = false
-    private var connected = false
+    private var vehicleId: String? = null
+    private var connectJob: Job? = null
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
@@ -57,6 +58,8 @@ class CloudControlActivity : AppCompatActivity() {
         setupEdgeToEdge(binding.root)
 
         client = MqttCloudClient()
+        vehicleId = if (savedInstanceState == null) app.controller.activeVehicleId()
+            else savedInstanceState.getString(STATE_VEHICLE)
         binding.btnBack.setOnClickListener { finish() }
         binding.btnCloudReconnect.setOnClickListener { reconnect() }
         binding.btnCloudRefresh.setOnClickListener { refreshVehicleInfo() }
@@ -79,7 +82,11 @@ class CloudControlActivity : AppCompatActivity() {
             binding.btnCloudUnmute to CloudCommand.UNMUTE,
         ).forEach { (button, command) ->
             button.setOnLongClickListener {
-                app.controller.cachedVehicle()?.let { vehicle ->
+                currentVehicle()?.let { vehicle ->
+                    if (resolve() !is MqttEndpointResult.Ready) {
+                        showResult("该车云控信息不完整，请先刷新", isError = true)
+                        return@setOnLongClickListener true
+                    }
                     val result = VehicleShortcuts.pin(this, vehicle, VehicleShortcuts.Channel.CLOUD, command.name)
                     Toast.makeText(this, VehicleShortcuts.pinMessage(result), Toast.LENGTH_LONG).show()
                 }
@@ -104,10 +111,24 @@ class CloudControlActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_VEHICLE, vehicleId)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
-        if (::client.isInitialized) client.disconnect()
+        if (::client.isInitialized) closeConnection()
         super.onDestroy()
     }
+
+    private fun closeConnection() {
+        connectJob?.cancel()
+        connectJob = null
+        client.disconnect()
+    }
+
+    private fun currentVehicle(): Vehicle? = app.controller.cachedVehicle()
+        ?.takeIf { it.id == vehicleId && app.loginManager.hasSession() }
 
     private fun observeClient() {
         lifecycleScope.launch {
@@ -120,27 +141,29 @@ class CloudControlActivity : AppCompatActivity() {
     }
 
     private fun resolve(): MqttEndpointResult {
-        val vehicle = app.controller.cachedVehicle()
+        val vehicle = currentVehicle()
         val uid = vehicle?.userId?.takeIf { it.isNotBlank() }
             ?: app.authRepository.currentUid().orEmpty()
         return MqttEndpoints.resolve(vehicle, uid)
     }
 
     private fun renderVehicle() {
-        val vehicle = app.controller.cachedVehicle()
+        val vehicle = currentVehicle()
         binding.tvCloudVehicle.text = vehicle?.let {
             "${it.name} · ${it.protocolLabel}"
         } ?: getString(R.string.cloud_vehicle_required)
     }
 
     private fun connect(endpoint: MqttEndpoint) {
+        val id = currentVehicle()?.id ?: return closeConnection()
+        closeConnection()
         binding.tvCloudEndpoint.text = getString(
             R.string.cloud_endpoint,
             endpoint.host,
             endpoint.subscribeTopics.firstOrNull().orEmpty(),
         )
-        lifecycleScope.launch(Dispatchers.IO) {
-            client.connect(endpoint)
+        connectJob = lifecycleScope.launch {
+            client.connect(id, endpoint)
         }
     }
 
@@ -158,6 +181,7 @@ class CloudControlActivity : AppCompatActivity() {
     private fun refreshVehicleInfo(auto: Boolean = false) {
         if (busy) return
         busy = true
+        closeConnection()
         updateButtons()
         if (!auto) showResult(getString(R.string.cloud_refreshing), isError = false)
 
@@ -187,7 +211,13 @@ class CloudControlActivity : AppCompatActivity() {
 
     private fun send(command: CloudCommand) {
         if (busy) return
-        if (!connected) {
+        val vehicle = currentVehicle()
+        val connected = client.state.value as? MqttConnectionState.Connected
+        if (vehicle == null || connected?.vehicleId != vehicle.id) {
+            if (vehicle == null) {
+                closeConnection()
+                renderVehicle()
+            }
             showResult(getString(R.string.cloud_disconnected), isError = true)
             return
         }
@@ -198,7 +228,7 @@ class CloudControlActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                val result = client.send(command)
+                val result = client.send(vehicle.id, command)
                 val elapsed = (SystemClock.elapsedRealtime() - started).toInt()
                 val message = if (result.ok) {
                     getString(R.string.cloud_send_done, result.message, elapsed)
@@ -214,7 +244,6 @@ class CloudControlActivity : AppCompatActivity() {
     }
 
     private fun renderConnection(state: MqttConnectionState) {
-        connected = state is MqttConnectionState.Connected
         val text = when (state) {
             MqttConnectionState.Idle -> getString(R.string.cloud_disconnected)
             MqttConnectionState.Connecting -> getString(R.string.cloud_connecting)
@@ -266,6 +295,7 @@ class CloudControlActivity : AppCompatActivity() {
 
     private fun showUnavailable(result: MqttEndpointResult) {
         val reason = (result as? MqttEndpointResult.Unavailable) ?: return
+        closeConnection()
         val text = when (reason.reason) {
             MqttUnavailableReason.UNSUPPORTED_MODEL -> getString(R.string.cloud_reason_unsupported)
             MqttUnavailableReason.MISSING_IMEI -> getString(R.string.cloud_reason_no_imei)
@@ -280,7 +310,7 @@ class CloudControlActivity : AppCompatActivity() {
 
     private fun updateButtons() {
         // 未连接时也保持按钮可长按，否则无法为离线车辆添加快捷方式；单击会提示未连接。
-        val enabled = !busy
+        val enabled = !busy && currentVehicle() != null
         listOf(
             binding.btnCloudUnlock,
             binding.btnCloudLock,
@@ -291,7 +321,7 @@ class CloudControlActivity : AppCompatActivity() {
             binding.btnCloudMute,
             binding.btnCloudUnmute,
         ).forEach { it.isEnabled = enabled }
-        binding.btnCloudReconnect.isEnabled = !busy
+        binding.btnCloudReconnect.isEnabled = !busy && client.state.value !is MqttConnectionState.Connecting
         binding.btnCloudRefresh.isEnabled = !busy
     }
 
@@ -316,5 +346,9 @@ class CloudControlActivity : AppCompatActivity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         finish()
+    }
+
+    private companion object {
+        const val STATE_VEHICLE = "cloud_vehicle"
     }
 }

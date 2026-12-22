@@ -190,6 +190,20 @@ class MqttEndpointTest {
     }
 
     @Test
+    fun unknownStatusNeverConfirmsAnAction() {
+        for (value in listOf("null", "2", "-1", "false", "\"\"", "\"null\"", "{}")) {
+            val fresh = requireNotNull(MqttPayload.parse("""{"ACC":$value,"defenceStatus":$value}"""))
+            for (command in CloudCommand.entries.filter { it.needsAck }) {
+                assertNull("$command with $value", command.successOf(fresh))
+            }
+        }
+        assertNull(CloudCommand.UNLOCK.successOf(MqttStatus(defenceStatus = "2")))
+        assertNull(CloudCommand.POWER_OFF.successOf(MqttStatus(acc = "null")))
+        assertNull(MqttPayload.parse("broken"))
+        assertNull(CloudCommand.UNLOCK.successOf(requireNotNull(MqttPayload.parse("{}"))))
+    }
+
+    @Test
     fun ackSemantics_matchOfficialAccAndDefenceStatus() {
         assertEquals(true, CloudCommand.POWER_ON.successOf(MqttStatus(acc = "1")))
         assertEquals(true, CloudCommand.POWER_OFF.successOf(MqttStatus(acc = "0")))

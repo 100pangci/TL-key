@@ -43,12 +43,14 @@ class MiniMqttClient(
 
     private var readerThread: Thread? = null
     private var pingThread: Thread? = null
-    private var subAckLatch: CountDownLatch? = null
+    private val subAckLatch = CountDownLatch(1)
+    private var closed = false
+    private var subscribed = false
 
     private class Packet(val type: Int, val flags: Int, val body: ByteArray)
 
     fun connect(endpoint: MqttEndpoint) {
-        disconnect()
+        // 每个实例只服务一次连接，取消后禁止重新打开。
         try {
             val uri = URI(endpoint.host)
             val host = uri.host ?: throw IOException("MQTT 地址缺少主机名")
@@ -58,12 +60,17 @@ class MiniMqttClient(
                 else -> 1883
             }
 
-            val tcp = Socket()
+            val tcp = synchronized(this) {
+                check(!closed && socket == null) { "MQTT 连接已取消" }
+                Socket().also { socket = it }
+            }
             tcp.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             tcp.tcpNoDelay = true
+            tcp.soTimeout = CONNECT_TIMEOUT_MS
             val active = if (uri.scheme == "ssl") {
                 val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
                 (factory.createSocket(tcp, host, port, true) as SSLSocket).apply {
+                    soTimeout = CONNECT_TIMEOUT_MS
                     sslParameters = sslParameters.apply {
                         // 与 HttpsURLConnection 相同的证书链 + 主机名校验。
                         endpointIdentificationAlgorithm = "HTTPS"
@@ -77,8 +84,6 @@ class MiniMqttClient(
             active.soTimeout = CONNECT_TIMEOUT_MS
             val out = BufferedOutputStream(active.getOutputStream())
             val inp = BufferedInputStream(active.getInputStream())
-            socket = active
-            output = out
 
             writePacket(out, 0x10, buildConnectBody(endpoint))
             val connAck = readPacket(inp)
@@ -87,21 +92,23 @@ class MiniMqttClient(
             }
 
             active.soTimeout = 0
-            val latch = CountDownLatch(1)
-            subAckLatch = latch
-            running = true
-            startReader(active, inp)
+            synchronized(this) {
+                if (closed) throw IOException("MQTT 连接已取消")
+                output = out
+                running = true
+                startReader(inp, endpoint.subscribeTopics.size)
+            }
             writePacket(out, 0x82, buildSubscribeBody(endpoint.subscribeTopics))
-            if (!latch.await(SUBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            if (!subAckLatch.await(SUBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 throw IOException("MQTT 订阅超时")
             }
-            subAckLatch = null
-            connected = true
-            startPing()
+            synchronized(this) {
+                if (closed || !subscribed) throw IOException("MQTT 订阅失败")
+                connected = true
+                startPing()
+            }
         } catch (t: Throwable) {
-            closeSocket()
-            running = false
-            connected = false
+            disconnect()
             throw t
         }
     }
@@ -114,29 +121,23 @@ class MiniMqttClient(
     }
 
     fun disconnect() {
-        val wasRunning = running
-        running = false
-        connected = false
-        if (wasRunning) {
-            val out = output
-            if (out != null) runCatching { writePacket(out, 0xE0, ByteArray(0)) }
-        }
-        closeSocket()
-        readerThread?.interrupt()
-        pingThread?.interrupt()
-        readerThread = null
-        pingThread = null
-        subAckLatch = null
+        terminate()
     }
 
-    private fun startReader(active: Socket, input: InputStream) {
+    private fun startReader(input: InputStream, topicCount: Int) {
         readerThread = Thread({
             try {
                 while (running) {
                     val packet = readPacket(input)
                     when (packet.type) {
                         TYPE_PUBLISH -> dispatchPublish(packet)
-                        TYPE_SUBACK -> subAckLatch?.countDown()
+                        TYPE_SUBACK -> {
+                            // 唯一订阅的 packet identifier 为 1，每个主题请求 QoS 0。
+                            val body = packet.body
+                            subscribed = body.size == topicCount + 2 && body[0].toInt() == 0 &&
+                                body[1].toInt() == 1 && body.drop(2).all { it.toInt() == 0 }
+                            subAckLatch.countDown()
+                        }
                         TYPE_PINGRESP -> Unit
                         else -> Unit
                     }
@@ -171,12 +172,24 @@ class MiniMqttClient(
     }
 
     private fun handleLost(cause: Throwable?) {
-        if (!running) return
-        running = false
-        connected = false
-        subAckLatch?.countDown()
-        closeSocket()
-        onConnectionLost(cause)
+        if (terminate()) onConnectionLost(cause)
+    }
+
+    private fun terminate(): Boolean {
+        val tcp = synchronized(this) {
+            if (closed) return false
+            closed = true
+            running = false
+            connected = false
+            output = null
+            subAckLatch.countDown()
+            readerThread?.interrupt()
+            pingThread?.interrupt()
+            socket.also { socket = null }
+        }
+        // 关闭底层 TCP 即可中断握手和阻塞读写。取消路径不能等待写锁。
+        runCatching { tcp?.close() }
+        return true
     }
 
     private fun dispatchPublish(packet: Packet) {
@@ -190,13 +203,6 @@ class MiniMqttClient(
         if (qos > 0) offset += 2 // QoS 1/2 的 packet identifier；订阅 QoS 0，正常不会出现。
         if (offset > body.size) return
         onMessage(topic, body.copyOfRange(offset, body.size))
-    }
-
-    private fun closeSocket() {
-        val active = socket
-        socket = null
-        output = null
-        runCatching { active?.close() }
     }
 
     private fun writePacket(out: OutputStream, header: Int, body: ByteArray) {
