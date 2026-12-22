@@ -1,8 +1,16 @@
 # TL-key
 
+<a name="project-top"></a>
+
+<p align="center"><img src=".github/readme-banner.svg" width="100%" alt="Android / Bluetooth — A key in your pocket"></p>
+
+<p align="center"><a href="#guide-1">功能</a> &nbsp; · &nbsp; <a href="#guide-6">文档</a> &nbsp; · &nbsp; <a href="#guide-2">安全边界与授权说明</a></p>
+
 一个自用的、原生 Kotlin 的极简台铃电动车钥匙客户端。基于官方 Android APK 的**静态协议分析**重新实现，不包含官方代码、图片或商业资源，也不修改或重打包官方 APK。
 
 > 非官方项目，与台铃及其关联公司不存在官方合作、认可、授权或从属关系。仅用于操作**你自己账户下或经合法授权使用的车辆**。
+
+<a name="guide-1"></a>
 
 ## 功能
 
@@ -18,6 +26,8 @@
 磁贴在手机锁定时会先请求解锁。应用图标菜单中的通用开锁、上锁入口需要确认车辆和动作。为指定车辆固定的图标在手机解锁后可直接执行，不会切换主页选车。退出登录或移除车辆后，对应图标失效。重新登录并再次添加同一动作即可更新原图标。
 
 刷新会保留仍在完整列表中的本机选车。服务器明确返回空列表时清除本机车辆和对应快捷方式授权。网络错误或列表格式异常时保留离线缓存。使用 QGJ V1 的车辆没有独立控车回执，显示“指令已发送，车辆未确认”时请核实车辆实际状态。
+
+<a name="guide-2"></a>
 
 ## 安全边界与授权说明
 
@@ -138,6 +148,8 @@ local/                  本地运行数据与私有协议文档（gitignored）
 .github/workflows/      CI / Release
 ```
 
+<a name="guide-6"></a>
+
 ## 文档
 
 详细协议分析文档仅保留在本地私有目录（`docs/`、`IMPLEMENTATION_PLAN.md`），已加入 `.gitignore`，不随公开仓库分发。公开仓库仅保留本 README 中的功能、构建、安全边界与许可说明。
@@ -162,3 +174,7 @@ local/                  本地运行数据与私有协议文档（gitignored）
 ## 许可证
 
 本仓库由项目作者创作的源代码、构建脚本与文档按 Mozilla Public License 2.0（MPL-2.0）授权，详见 [LICENSE](LICENSE)。第三方依赖仍遵循各自许可证；台铃及其他第三方产品名称、商标不因本许可证而转让。MPL-2.0 授予对本仓库原创内容的版权、专利等许可证所涵盖的权利，不授予商标许可、车辆访问权、官方服务使用权或任何厂商授权。
+
+---
+
+<p align="center"><a href="https://github.com/100pangci">100pangci</a> &nbsp; · &nbsp; <a href="#project-top">↑ TL-key</a></p>
