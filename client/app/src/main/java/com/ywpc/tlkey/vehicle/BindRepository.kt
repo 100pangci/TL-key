@@ -20,6 +20,12 @@ import org.json.JSONObject
 
 class BindException(val step: String, message: String) : Exception(message)
 
+internal fun requireSameVehicle(expectedId: String, boundId: String) {
+    if (expectedId.isBlank() || expectedId != boundId) {
+        throw BindException("检查车辆", "车辆信息不一致，请重新查询并绑定")
+    }
+}
+
 data class BindOutcome(
     val vehicle: Vehicle,
     val activation: EcuGet?,
@@ -59,10 +65,11 @@ class BindRepository(
 
     /** 服务器侧绑车，拿到 passwordInfo。 */
     suspend fun bindServer(carInfo: CarInfo): BikeBind {
+        if (carInfo.carId.isBlank()) throw BindException("检查车辆", "缺少车辆标识，请重新查询")
         carInfo.precheckError(null)?.let { throw BindException("检查车辆", it) }
         val token = authRepository.getValidToken()
         return try {
-            bindApi.bind(token, carInfo)
+            bindApi.bind(token, carInfo).also { requireSameVehicle(carInfo.carId, it.carId) }
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
@@ -144,6 +151,7 @@ class BindRepository(
         device: BindingDevice,
         onStep: (String) -> Unit,
     ): BindOutcome {
+        requireSameVehicle(carInfo.carId, bikeBind.carId)
         val uid = authRepository.currentUid()?.takeIf { it.isNotBlank() }
             ?: throw BindException("准备绑定", "缺少账号 uid，请重新登录")
         val modelType = BindingNames.modelTypeFor(device.name)

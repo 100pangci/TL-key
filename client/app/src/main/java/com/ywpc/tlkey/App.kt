@@ -8,6 +8,7 @@ import com.ywpc.tlkey.auth.TokenStore
 import com.ywpc.tlkey.ble.BleScanner
 import com.ywpc.tlkey.control.VehicleController
 import com.ywpc.tlkey.net.HttpClient
+import com.ywpc.tlkey.shortcut.VehicleShortcuts
 import com.ywpc.tlkey.storage.AppPreferences
 import com.ywpc.tlkey.storage.SecureStorage
 import com.ywpc.tlkey.vehicle.BindApi
@@ -71,7 +72,10 @@ class App : Application() {
         otaApi = OtaApi(http)
         ecuApi = EcuApi(http)
         val vehicleStore = VehicleStore(secureStorage)
-        vehicleRepository = VehicleRepository(vehicleApi, vehicleStore)
+        vehicleRepository = VehicleRepository(vehicleApi, vehicleStore) { removed ->
+            controller.closeSession()
+            VehicleShortcuts.revoke(this, removed)
+        }
         bindRepository = BindRepository(
             context = this,
             authRepository = authRepository,
@@ -80,7 +84,7 @@ class App : Application() {
             scanner = BleScanner(this),
         )
 
-        loginManager = LoginManager(authRepository, vehicleRepository, secureStorage)
+        loginManager = LoginManager(authRepository, vehicleRepository)
         controller = VehicleController(
             context = this,
             authRepository = authRepository,

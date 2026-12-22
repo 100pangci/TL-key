@@ -3,12 +3,11 @@ package com.ywpc.tlkey.auth
 import android.content.Context
 import com.ywpc.tlkey.vehicle.Vehicle
 import com.ywpc.tlkey.vehicle.VehicleRepository
-import com.ywpc.tlkey.storage.SecureStorage
+import kotlinx.coroutines.CancellationException
 
 class LoginManager(
     private val authRepository: AuthRepository,
     private val vehicleRepository: VehicleRepository,
-    private val secureStorage: SecureStorage,
 ) {
 
     suspend fun requestSms(phone: String, ticket: String, randstr: String): SmsRequestResult {
@@ -21,7 +20,13 @@ class LoginManager(
      */
     suspend fun login(context: Context, phone: String, smsCode: String): Vehicle? {
         val login = authRepository.login(context, phone, smsCode)
-        runCatching { vehicleRepository.refresh(login.token) }
+        try {
+            vehicleRepository.refresh(login.token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 登录已成功，车辆列表可稍后重新刷新。
+        }
         val current = vehicleRepository.cached()
         authRepository.ensureUid(current?.userId?.takeIf { it.isNotBlank() } ?: login.uid)
         return current
@@ -64,6 +69,5 @@ class LoginManager(
     fun logout() {
         authRepository.logout()
         vehicleRepository.clear()
-        secureStorage.shortcutCapabilities = null
     }
 }

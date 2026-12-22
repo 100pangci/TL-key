@@ -11,6 +11,8 @@ sealed interface ControlResult {
         override val trace: ControlTrace,
     ) : ControlResult
 
+    data class Sent(val action: ControlAction, override val trace: ControlTrace) : ControlResult
+
     data class BluetoothDisabled(override val trace: ControlTrace) : ControlResult
     data class PermissionDenied(override val trace: ControlTrace) : ControlResult
     data class DeviceNotFound(override val trace: ControlTrace) : ControlResult
@@ -40,11 +42,12 @@ sealed interface ControlResult {
     ) : ControlResult
 }
 
-val ControlResult.isSuccess: Boolean
-    get() = this is ControlResult.Success
+val ControlResult.wasSent: Boolean
+    get() = this is ControlResult.Success || this is ControlResult.Sent
 
 fun ControlResult.userMessage(): String = when (this) {
     is ControlResult.Success -> "${action.displayName()}成功"
+    is ControlResult.Sent -> "${action.displayName()}指令已发送，车辆未确认"
     is ControlResult.BluetoothDisabled -> "蓝牙未开启"
     is ControlResult.PermissionDenied -> "缺少蓝牙权限"
     is ControlResult.DeviceNotFound -> "未找到车辆"

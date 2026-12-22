@@ -4,6 +4,7 @@ import android.content.Context
 import com.ywpc.tlkey.auth.AuthRepository
 import com.ywpc.tlkey.ble.BleException
 import com.ywpc.tlkey.ble.BleSession
+import com.ywpc.tlkey.ble.Delivery
 import com.ywpc.tlkey.ble.EcuSession
 import com.ywpc.tlkey.ble.QgjSession
 import com.ywpc.tlkey.ble.VehicleLink
@@ -34,6 +35,10 @@ enum class LinkState {
     BUSY,
 }
 
+data class VehicleLinkState(val vehicleId: String? = null, val state: LinkState = LinkState.IDLE) {
+    fun forVehicle(id: String?): LinkState = if (id != null && id == vehicleId) state else LinkState.IDLE
+}
+
 /**
  * 控车编排：
  * - 进程存活期间复用已鉴权的 BLE 会话（秒开的关键）。
@@ -52,11 +57,11 @@ class VehicleController(
     private val mutex = Mutex()
 
     private var session: VehicleLink? = null
-    private var sessionVehicleId: String? = null
+    private var sessionVehicle: Vehicle? = null
     private var idleJob: Job? = null
 
-    private val _linkState = MutableStateFlow(LinkState.IDLE)
-    val linkState: StateFlow<LinkState> = _linkState.asStateFlow()
+    private val _linkState = MutableStateFlow(VehicleLinkState())
+    val linkState: StateFlow<VehicleLinkState> = _linkState.asStateFlow()
 
     fun cachedVehicle(): Vehicle? = vehicleRepository.cached()
 
@@ -76,48 +81,46 @@ class VehicleController(
 
     fun hasSession(): Boolean = authRepository.hasToken()
 
-    suspend fun unlock(): ControlResult = control(ControlAction.UNLOCK)
-
-    suspend fun lock(): ControlResult = control(ControlAction.LOCK)
-
-    suspend fun control(action: ControlAction): ControlResult = controlLocked(action, null)
-
     /** 对指定的已缓存车辆执行控制，不改变当前选中的车辆。 */
-    suspend fun control(action: ControlAction, vehicleId: String): ControlResult =
-        controlLocked(action, vehicleId)
-
-    private suspend fun controlLocked(action: ControlAction, vehicleId: String?): ControlResult = mutex.withLock {
+    suspend fun control(action: ControlAction, vehicleId: String): ControlResult = mutex.withLock {
         idleJob?.cancel()
         idleJob = null
-        _linkState.value = LinkState.CONNECTING
+        _linkState.value = VehicleLinkState(vehicleId, LinkState.CONNECTING)
         val trace = ControlTrace(action)
 
         val result = try {
-            val vehicle = if (vehicleId == null) ensureVehicle() else {
-                vehicleRepository.find(vehicleId)?.takeIf { it.hasBleCredentials }
-                    ?: throw NoVehicleException()
+            if (!hasSession()) throw NoVehicleException()
+            val cached = vehicleRepository.find(vehicleId) ?: throw NoVehicleException()
+            val vehicle = when {
+                cached.hasBleCredentials -> cached
+                activeVehicleId() == vehicleId -> ensureVehicle()
+                else -> throw NoVehicleException()
             }
+            if (vehicle.id != vehicleId) throw NoVehicleException()
             val uid = resolveUid(vehicle)
             val protocol = ProtocolSelector.create(vehicle.modelType)
                 ?: throw UnsupportedVehicleException(vehicle.modelType)
 
             val active = obtainSession(vehicle, protocol, uid, trace)
-            _linkState.value = LinkState.BUSY
-            try {
-                active.send(action, trace)
+            _linkState.value = VehicleLinkState(vehicleId, LinkState.BUSY)
+            val delivery = try {
+                sendIfAuthorized(active, vehicle, action, trace)
             } catch (t: BleException.Disconnected) {
                 // 复用的旧连接可能已被车端断开：释放后重连一次。
                 active.close()
                 if (session === active) {
                     session = null
-                    sessionVehicleId = null
+                    sessionVehicle = null
                 }
                 val fresh = openSession(vehicle, protocol, uid, trace)
-                fresh.send(action, trace)
+                sendIfAuthorized(fresh, vehicle, action, trace)
             }
 
-            _linkState.value = LinkState.READY
-            ControlResult.Success(action, trace)
+            _linkState.value = VehicleLinkState(vehicleId, LinkState.READY)
+            when (delivery) {
+                Delivery.ACKNOWLEDGED -> ControlResult.Success(action, trace)
+                Delivery.SENT -> ControlResult.Sent(action, trace)
+            }
         } catch (t: CancellationException) {
             closeSessionLocked()
             throw t
@@ -126,9 +129,17 @@ class VehicleController(
             t.toControlResult(trace)
         }
 
-        if (result is ControlResult.Success) scheduleIdleClose()
-        persist(result)
+        if (result.wasSent) scheduleIdleClose()
+        persist(vehicleId, result)
         result
+    }
+
+    private suspend fun sendIfAuthorized(
+        link: VehicleLink, vehicle: Vehicle, action: ControlAction, trace: ControlTrace,
+    ): Delivery {
+        // 连接期间可能发生退出、刷新或移除。不得把旧会话用于已失效的目标。
+        if (!hasSession() || vehicleRepository.find(vehicle.id) != vehicle) throw NoVehicleException()
+        return link.send(action, trace)
     }
 
     /** 不阻塞调用方；真正关闭时会和正在执行的控制串行。 */
@@ -145,7 +156,7 @@ class VehicleController(
     suspend fun readEcu(): EcuResult = mutex.withLock {
         idleJob?.cancel()
         idleJob = null
-        _linkState.value = LinkState.CONNECTING
+        _linkState.value = VehicleLinkState(activeVehicleId(), LinkState.CONNECTING)
         try {
             val vehicle = ensureVehicle()
             val protocol = ProtocolSelector.create(vehicle.modelType)
@@ -154,7 +165,7 @@ class VehicleController(
             val uid = resolveUid(vehicle)
             val trace = ControlTrace(ControlAction.LOCK)
             val link = obtainSession(vehicle, protocol, uid, trace)
-            _linkState.value = LinkState.BUSY
+            _linkState.value = VehicleLinkState(vehicle.id, LinkState.BUSY)
             val ecu = link as? EcuSession ?: throw EcuUnsupportedException()
             val state = try {
                 ecu.readEcu()
@@ -162,12 +173,12 @@ class VehicleController(
                 link.close()
                 if (session === link) {
                     session = null
-                    sessionVehicleId = null
+                    sessionVehicle = null
                 }
                 val fresh = openSession(vehicle, protocol, uid, trace)
                 (fresh as? EcuSession ?: throw EcuUnsupportedException()).readEcu()
             }
-            _linkState.value = LinkState.READY
+            _linkState.value = VehicleLinkState(vehicle.id, LinkState.READY)
             scheduleIdleClose()
             if (state == null) {
                 EcuResult.Failure("车辆未返回可解析的 ECU 状态")
@@ -190,7 +201,7 @@ class VehicleController(
     suspend fun writeEcu(state: EcuState): EcuResult = mutex.withLock {
         idleJob?.cancel()
         idleJob = null
-        _linkState.value = LinkState.CONNECTING
+        _linkState.value = VehicleLinkState(activeVehicleId(), LinkState.CONNECTING)
         try {
             val vehicle = ensureVehicle()
             val protocol = ProtocolSelector.create(vehicle.modelType)
@@ -199,7 +210,7 @@ class VehicleController(
             val uid = resolveUid(vehicle)
             val trace = ControlTrace(ControlAction.LOCK)
             val link = obtainSession(vehicle, protocol, uid, trace)
-            _linkState.value = LinkState.BUSY
+            _linkState.value = VehicleLinkState(vehicle.id, LinkState.BUSY)
             val ecu = link as? EcuSession ?: throw EcuUnsupportedException()
             try {
                 ecu.writeEcu(state)
@@ -207,12 +218,12 @@ class VehicleController(
                 link.close()
                 if (session === link) {
                     session = null
-                    sessionVehicleId = null
+                    sessionVehicle = null
                 }
                 val fresh = openSession(vehicle, protocol, uid, trace)
                 (fresh as? EcuSession ?: throw EcuUnsupportedException()).writeEcu(state)
             }
-            _linkState.value = LinkState.READY
+            _linkState.value = VehicleLinkState(vehicle.id, LinkState.READY)
             scheduleIdleClose()
             EcuResult.Success(state, "设置已下发")
         } catch (t: CancellationException) {
@@ -223,8 +234,6 @@ class VehicleController(
             EcuResult.Failure(t.toEcuMessage())
         }
     }
-
-    fun onLogout() = closeSession()
 
     private suspend fun ensureVehicle(): Vehicle {
         val cached = vehicleRepository.cached()
@@ -260,13 +269,13 @@ class VehicleController(
         trace: ControlTrace,
     ): VehicleLink {
         val existing = session
-        if (existing != null && existing.isReady && sessionVehicleId == vehicle.id) {
+        if (existing != null && existing.isReady && sessionVehicle == vehicle) {
             trace.mark("session")
             return existing
         }
         existing?.close()
         session = null
-        sessionVehicleId = null
+        sessionVehicle = null
         return openSession(vehicle, protocol, uid, trace)
     }
 
@@ -289,7 +298,7 @@ class VehicleController(
             throw t
         }
         session = fresh
-        sessionVehicleId = vehicle.id
+        sessionVehicle = vehicle
         return fresh
     }
 
@@ -298,7 +307,7 @@ class VehicleController(
         idleJob = appScope.launch {
             delay(IDLE_CLOSE_MS)
             mutex.withLock {
-                if (_linkState.value != LinkState.BUSY) {
+                if (_linkState.value.state != LinkState.BUSY) {
                     closeSessionLocked()
                 }
             }
@@ -310,14 +319,15 @@ class VehicleController(
         idleJob = null
         session?.close()
         session = null
-        sessionVehicleId = null
-        _linkState.value = LinkState.IDLE
+        sessionVehicle = null
+        _linkState.value = VehicleLinkState()
     }
 
-    private fun persist(result: ControlResult) {
+    private fun persist(vehicleId: String, result: ControlResult) {
         appScope.launch {
             runCatching {
                 preferences.saveLastResult(
+                    vehicleId = vehicleId,
                     action = result.trace.action.displayName(),
                     traceSummary = "${result.userMessage()} · ${result.trace.summary()}",
                 )

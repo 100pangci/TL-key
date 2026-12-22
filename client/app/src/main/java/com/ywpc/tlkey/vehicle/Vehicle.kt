@@ -99,7 +99,7 @@ data class Vehicle(
             frame = fresh.frame.ifBlank { frame },
             imei = fresh.imei.ifBlank { imei },
             userId = fresh.userId.ifBlank { userId },
-            isUsing = fresh.isUsing || isUsing,
+            isUsing = fresh.isUsing,
             mqHost = fresh.mqHost.ifBlank { mqHost },
             mqPort = fresh.mqPort.ifBlank { mqPort },
             mqUsername = fresh.mqUsername.ifBlank { mqUsername },

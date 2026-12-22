@@ -159,7 +159,7 @@ class BleSession(
         }
     }
 
-    override suspend fun send(action: ControlAction, trace: TraceSink) {
+    override suspend fun send(action: ControlAction, trace: TraceSink): Delivery {
         val currentToken = token ?: throw BleException.AuthFailed("尚未完成车辆鉴权")
         val gatt = client ?: throw BleException.Disconnected()
         val tx = txCharacteristic ?: throw BleException.ServiceNotFound()
@@ -178,6 +178,7 @@ class BleSession(
             }
             trace.mark("ack")
             if (!success) throw BleException.CommandRejected("车辆返回失败")
+            return Delivery.ACKNOWLEDGED
         } finally {
             ackDeferred = null
             expectedAction = null

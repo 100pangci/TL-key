@@ -21,7 +21,7 @@ class QgjSession(
     private var ready = false
 
     override val isReady: Boolean
-        get() = ready && link != null
+        get() = ready && link?.qgjVariant != null
 
     override val hasEcuChannel: Boolean
         get() = ready && link?.hasEcuChannel == true
@@ -73,12 +73,13 @@ class QgjSession(
         }
     }
 
-    override suspend fun send(action: ControlAction, trace: TraceSink) {
+    override suspend fun send(action: ControlAction, trace: TraceSink): Delivery {
         val active = link ?: throw BleException.Disconnected()
         if (!ready) throw BleException.AuthFailed("尚未完成车辆鉴权")
-        active.control(action)
+        val delivery = active.control(action)
         trace.mark("command")
-        trace.mark("ack")
+        if (delivery == Delivery.ACKNOWLEDGED) trace.mark("ack")
+        return delivery
     }
 
     /**

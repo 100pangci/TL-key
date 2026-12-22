@@ -28,6 +28,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.Locale
 
+internal fun QgjFrame.matches(requestVariant: QgjVariant, expectedId: Int): Boolean {
+    if (variant != requestVariant) return false
+    if (commandId == expectedId) return true
+    // V1 使用独立错误命令，V2/GPS 的错误帧没有原命令 ID。
+    return errorCode != null && when (variant) {
+        QgjVariant.V1 -> commandId ushr 12 == 0xF
+        QgjVariant.V2, QgjVariant.GPS -> commandId == -1
+    }
+}
+
 /**
  * QGJ（Kuyi SDK）的 GATT 通道。
  *
@@ -44,7 +54,14 @@ class QgjLink(
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val pending = HashMap<Int, CompletableDeferred<QgjFrame>>()
+    private data class Pending(
+        val variant: QgjVariant,
+        val commandId: Int,
+        val response: CompletableDeferred<QgjFrame> = CompletableDeferred(),
+    )
+
+    // GATT 请求串行执行，同一时刻只允许一个请求等待回执。
+    private var pending: Pending? = null
 
     private var client: GattClient? = null
     private var variant: QgjVariant? = null
@@ -56,7 +73,6 @@ class QgjLink(
     private var ecuFbb1: BluetoothGattCharacteristic? = null
     private var systemIdChar: BluetoothGattCharacteristic? = null
     private var notifyJob: Job? = null
-    private var activeCommandId: Int? = null
     private var closed = false
 
     val qgjVariant: QgjVariant?
@@ -172,12 +188,15 @@ class QgjLink(
         }
     }
 
-    suspend fun control(action: ControlAction) {
+    suspend fun control(action: ControlAction): Delivery {
         val current = variant ?: throw BleException.Disconnected()
         val payload = QgjCodec.controlPayload(action)
-        when (current) {
+        return when (current) {
             // V1 的 ECU_SET_STATUS 是 no-reply 命令，写成功即视为已下发。
-            QgjVariant.V1 -> write(QgjCodec.CMD_V1_SET_STATUS, payload, QgjVariant.V1)
+            QgjVariant.V1 -> {
+                write(QgjCodec.CMD_V1_SET_STATUS, payload, QgjVariant.V1)
+                Delivery.SENT
+            }
             QgjVariant.V2 -> {
                 val frame = request(
                     QgjVariant.V2,
@@ -188,6 +207,7 @@ class QgjLink(
                 if (!QgjCodec.statusOk(frame.payload)) {
                     throw BleException.CommandRejected("QGJ 车辆拒绝执行")
                 }
+                Delivery.ACKNOWLEDGED
             }
 
             QgjVariant.GPS -> throw BleException.ServiceNotFound()
@@ -325,9 +345,8 @@ class QgjLink(
         closed = true
         notifyJob?.cancel()
         notifyJob = null
-        val error = BleException.Disconnected()
-        pending.values.forEach { it.completeExceptionally(error) }
-        pending.clear()
+        pending?.response?.completeExceptionally(BleException.Disconnected())
+        pending = null
         client?.close()
         client = null
         tx = null
@@ -351,28 +370,20 @@ class QgjLink(
         } else {
             tx ?: throw BleException.ServiceNotFound()
         }
-        val deferred = CompletableDeferred<QgjFrame>()
-        synchronized(pending) {
-            pending[commandId]?.completeExceptionally(
-                BleException.CommandTimeout(),
-            )
-            pending[commandId] = deferred
-            activeCommandId = commandId
-        }
+        check(pending == null) { "已有 QGJ 请求等待回执" }
+        val request = Pending(requestVariant, commandId)
+        pending = request
         try {
             gatt.write(target, QgjCodec.frame(requestVariant, commandId, payload), COMMAND_TIMEOUT_MS)
             val frame = try {
-                withTimeout(timeoutMs) { deferred.await() }
+                withTimeout(timeoutMs) { request.response.await() }
             } catch (t: TimeoutCancellationException) {
                 throw BleException.CommandTimeout()
             }
             frame.errorCode?.let { throw BleException.CommandRejected("QGJ 错误码 $it") }
             return frame
         } finally {
-            synchronized(pending) {
-                pending.remove(commandId, deferred)
-                if (activeCommandId == commandId) activeCommandId = null
-            }
+            if (pending === request) pending = null
         }
     }
 
@@ -396,28 +407,16 @@ class QgjLink(
                 gatt.notifications.collect { bytes -> handleNotification(bytes) }
             }
             launch {
-                gatt.disconnected.collect {
-                    val error = BleException.Disconnected()
-                    synchronized(pending) {
-                        pending.values.forEach { it.completeExceptionally(error) }
-                        pending.clear()
-                    }
-                }
+                gatt.disconnected.collect { close() }
             }
         }
     }
 
     private fun handleNotification(bytes: ByteArray) {
         val frame = QgjCodec.parse(bytes) ?: return
-        val commandId = frame.commandId
-        synchronized(pending) {
-            val deferred = pending.remove(commandId)
-                ?: activeCommandId?.let { pending[it] }
-                ?: return
-            if (frame.commandId < 0) {
-                activeCommandId?.let { pending.remove(it) }
-            }
-            deferred.complete(frame)
+        val request = pending ?: return
+        if (frame.matches(request.variant, request.commandId)) {
+            request.response.complete(frame)
         }
     }
 
